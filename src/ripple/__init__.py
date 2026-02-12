@@ -1,18 +1,13 @@
 from __future__ import annotations
 
 import argparse
-from array import array
 from dataclasses import dataclass
 from datetime import datetime
 import struct
-import sys
 from typing import BinaryIO
 import warnings
 
-try:
-    import numpy as np  # type: ignore
-except Exception:  # pragma: no cover - optional dependency
-    np = None
+import numpy as np
 
 
 def nullstring(raw: bytes) -> str:
@@ -35,7 +30,6 @@ _NX_FILTERTYPE = ("none", "Butterworth", "Chebyshev")
 _NEV_DIGITALLABEL_MODES = {0: "serial", 1: "parallel"}
 _NF_EXTENSIONS = tuple(f".nf{i}" for i in range(1, 10))
 _NS_EXTENSIONS = tuple(f".ns{i}" for i in range(1, 10))
-_NEEDS_BYTESWAP = sys.byteorder != "little"
 
 
 @dataclass(frozen=True)
@@ -186,29 +180,17 @@ class _BinaryReader:
         return datetime(year, month, day, hour, minute, second, ms * 1000)
 
 
-def _read_f32_matrix(reader: _BinaryReader, rows: int, cols: int) -> list[list[float]]:
-    values = array("f")
-    values.frombytes(reader.read(rows * cols * 4))
-    if _NEEDS_BYTESWAP:
-        values.byteswap()
-    return [values[r * cols : (r + 1) * cols].tolist() for r in range(rows)]
+def _read_f32_matrix(reader: _BinaryReader, rows: int, cols: int) -> np.ndarray:
+    raw = reader.read(rows * cols * 4)
+    return np.frombuffer(raw, dtype="<f4").reshape((rows, cols)).copy()
 
 
-def _read_i16_matrix(reader: _BinaryReader, rows: int, cols: int) -> list[list[int]]:
-    values = array("h")
-    values.frombytes(reader.read(rows * cols * 2))
-    if _NEEDS_BYTESWAP:
-        values.byteswap()
-    return [values[r * cols : (r + 1) * cols].tolist() for r in range(rows)]
+def _read_i16_matrix(reader: _BinaryReader, rows: int, cols: int) -> np.ndarray:
+    raw = reader.read(rows * cols * 2)
+    return np.frombuffer(raw, dtype="<i2").reshape((rows, cols)).copy()
 
 
-def _resolve_as_numpy(as_numpy: bool | None) -> bool:
-    if as_numpy is None:
-        return np is not None
-    return as_numpy and (np is not None)
-
-
-def _flatten_nx_file(nx_file: NxFile, *, as_numpy: bool | None = None) -> NxFlattenedFile:
+def _flatten_nx_file(nx_file: NxFile) -> NxFlattenedFile:
     """
     Return an NxFlattenedFile with:
     - all original NxFile fields (header, channel_headers, data_packets)
@@ -217,13 +199,8 @@ def _flatten_nx_file(nx_file: NxFile, *, as_numpy: bool | None = None) -> NxFlat
     """
     labels = [channel.label for channel in nx_file.channel_headers]
     num_channels = nx_file.header.num_channels
-    use_numpy = _resolve_as_numpy(as_numpy)
-
     if not nx_file.data_packets:
-        if use_numpy:
-            data = np.empty((0, num_channels), dtype=np.float64)
-        else:
-            data = []
+        data = np.empty((0, num_channels), dtype=np.float64)
         return NxFlattenedFile(
             header=nx_file.header,
             channel_headers=nx_file.channel_headers,
@@ -232,41 +209,17 @@ def _flatten_nx_file(nx_file: NxFile, *, as_numpy: bool | None = None) -> NxFlat
             labels=labels,
         )
 
-    if use_numpy:
-        arrays = []
-        for i, packet in enumerate(nx_file.data_packets):
-            arr = packet.data
-            if np is not None and isinstance(arr, np.ndarray):
-                packet_array = arr
-            else:
-                packet_array = np.asarray(arr)
-            if packet_array.ndim != 2:
-                raise ValueError(f"Packet {i} data must be 2D, got ndim={packet_array.ndim}")
-            if packet_array.shape[1] != num_channels:
-                raise ValueError(
-                    f"Packet {i} channel count mismatch: expected {num_channels}, got {packet_array.shape[1]}"
-                )
-            arrays.append(packet_array)
-        data = np.concatenate(arrays, axis=0)
-    else:
-        rows: list[list[int | float]] = []
-        for i, packet in enumerate(nx_file.data_packets):
-            packet_data = packet.data
-            if np is not None and isinstance(packet_data, np.ndarray):
-                if packet_data.ndim != 2:
-                    raise ValueError(f"Packet {i} data must be 2D, got ndim={packet_data.ndim}")
-                if packet_data.shape[1] != num_channels:
-                    raise ValueError(
-                        f"Packet {i} channel count mismatch: expected {num_channels}, got {packet_data.shape[1]}"
-                    )
-                rows.extend(packet_data.tolist())
-                continue
-
-            for row in packet_data:
-                if len(row) != num_channels:
-                    raise ValueError(f"Packet {i} channel count mismatch: expected {num_channels}, got {len(row)}")
-                rows.append(list(row))
-        data = rows
+    arrays = []
+    for i, packet in enumerate(nx_file.data_packets):
+        packet_array = np.asarray(packet.data)
+        if packet_array.ndim != 2:
+            raise ValueError(f"Packet {i} data must be 2D, got ndim={packet_array.ndim}")
+        if packet_array.shape[1] != num_channels:
+            raise ValueError(
+                f"Packet {i} channel count mismatch: expected {num_channels}, got {packet_array.shape[1]}"
+            )
+        arrays.append(packet_array)
+    data = np.concatenate(arrays, axis=0)
 
     return NxFlattenedFile(
         header=nx_file.header,
@@ -277,8 +230,8 @@ def _flatten_nx_file(nx_file: NxFile, *, as_numpy: bool | None = None) -> NxFlat
     )
 
 
-def flatten(nx_file: NxFile, *, as_numpy: bool | None = None) -> NxFlattenedFile:
-    return _flatten_nx_file(nx_file, as_numpy=as_numpy)
+def flatten(nx_file: NxFile) -> NxFlattenedFile:
+    return _flatten_nx_file(nx_file)
 
 
 def _read_nx_channel_headers(reader: _BinaryReader, num_channels: int, magic: bytes) -> list[NxChannelHeader]:
@@ -336,13 +289,11 @@ def read_nfx(
     *,
     applygain: bool = True,
     read_packets: bool = True,
-    as_numpy: bool | None = None,
     flatten: bool = False,
 ) -> NxFile | NxFlattenedFile:
     """Read an NFx file and return an NxFile, or NxFlattenedFile if flatten=True."""
     if not fname.lower().endswith(_NF_EXTENSIONS):
         warnings.warn(f"Attempting to load {fname} as NFx, but suffix does not match!", stacklevel=2)
-    use_numpy = _resolve_as_numpy(as_numpy)
 
     with open(fname, "rb") as f:
         reader = _BinaryReader(f)
@@ -381,11 +332,8 @@ def read_nfx(
 
         packets: list[NxPacket] = []
         if read_packets:
-            gains = [ch.gain for ch in channel_headers]
-            offsets = [ch.offset for ch in channel_headers]
-            if use_numpy:
-                np_gains = np.asarray(gains, dtype=np.float64)
-                np_offsets = np.asarray(offsets, dtype=np.float64)
+            np_gains = np.asarray([ch.gain for ch in channel_headers], dtype=np.float64)
+            np_offsets = np.asarray([ch.offset for ch in channel_headers], dtype=np.float64)
 
             while True:
                 packet_header = reader.read_optional(9)
@@ -395,25 +343,16 @@ def read_nfx(
                 if packet_magic != 1:
                     raise ValueError(f"Unexpected data packet marker {packet_magic}")
 
-                if use_numpy:
-                    raw = reader.read(num_points * num_channels * 4)
-                    data = np.frombuffer(raw, dtype="<f4").reshape((num_points, num_channels)).copy()
-                    if applygain:
-                        data = (data.astype(np.float64) * np_gains + np_offsets).astype(np.float32)
-                else:
-                    data = _read_f32_matrix(reader, num_points, num_channels)
-                    if applygain:
-                        for row in data:
-                            for c in range(num_channels):
-                                row[c] = row[c] * gains[c] + offsets[c]
-                            # Julia writes gain-adjusted NFx data back into Float32.
-                            row[:] = array("f", row)
+                data = _read_f32_matrix(reader, num_points, num_channels)
+                if applygain:
+                    # Julia writes gain-adjusted NFx data back into Float32.
+                    data = (data.astype(np.float64) * np_gains + np_offsets).astype(np.float32)
 
                 packets.append(NxPacket(timestamp=timestamp, data=data))
 
         nx_file = NxFile(header=nx_header, channel_headers=channel_headers, data_packets=packets)
         if flatten:
-            return _flatten_nx_file(nx_file, as_numpy=as_numpy)
+            return _flatten_nx_file(nx_file)
         return nx_file
 
 
@@ -422,13 +361,11 @@ def read_nsx(
     *,
     applygain: bool = True,
     read_packets: bool = True,
-    as_numpy: bool | None = None,
     flatten: bool = False,
 ) -> NxFile | NxFlattenedFile:
     """Read an NSx file and return an NxFile, or NxFlattenedFile if flatten=True."""
     if not fname.lower().endswith(_NS_EXTENSIONS):
         warnings.warn(f"Attempting to load {fname} as NSx, but suffix does not match!", stacklevel=2)
-    use_numpy = _resolve_as_numpy(as_numpy)
 
     with open(fname, "rb") as f:
         reader = _BinaryReader(f)
@@ -465,11 +402,8 @@ def read_nsx(
 
         packets: list[NxPacket] = []
         if read_packets:
-            gains = [ch.gain for ch in channel_headers]
-            offsets = [ch.offset for ch in channel_headers]
-            if use_numpy:
-                np_gains = np.asarray(gains, dtype=np.float64)
-                np_offsets = np.asarray(offsets, dtype=np.float64)
+            np_gains = np.asarray([ch.gain for ch in channel_headers], dtype=np.float64)
+            np_offsets = np.asarray([ch.offset for ch in channel_headers], dtype=np.float64)
 
             packet_fmt = "<BQI" if timestamp_bytes == 64 else "<BII"
             packet_header_size = 13 if timestamp_bytes == 64 else 9
@@ -484,27 +418,17 @@ def read_nsx(
                 if packet_magic != 1:
                     raise ValueError(f"Unexpected data packet marker {packet_magic}")
 
-                if use_numpy:
-                    raw = reader.read(num_points * num_channels * 2)
-                    data_i16 = np.frombuffer(raw, dtype="<i2").reshape((num_points, num_channels)).copy()
-                    if applygain:
-                        data = data_i16.astype(np.float64) * np_gains + np_offsets
-                    else:
-                        data = data_i16
+                data_i16 = _read_i16_matrix(reader, num_points, num_channels)
+                if applygain:
+                    data = data_i16.astype(np.float64) * np_gains + np_offsets
                 else:
-                    data_i16 = _read_i16_matrix(reader, num_points, num_channels)
-                    if applygain:
-                        data: list[list[float]] = []
-                        for row in data_i16:
-                            data.append([row[c] * gains[c] + offsets[c] for c in range(num_channels)])
-                    else:
-                        data = data_i16
+                    data = data_i16
 
                 packets.append(NxPacket(timestamp=timestamp, data=data))
 
         nx_file = NxFile(header=nx_header, channel_headers=channel_headers, data_packets=packets)
         if flatten:
-            return _flatten_nx_file(nx_file, as_numpy=as_numpy)
+            return _flatten_nx_file(nx_file)
         return nx_file
 
 
@@ -636,8 +560,16 @@ def _print_nx_metadata(nx: NxFile, path: str, file_type: str, include_packets: b
         print(f"Data Packets Parsed: {len(nx.data_packets)}")
         if nx.data_packets:
             p0 = nx.data_packets[0]
-            num_rows = len(p0.data)
-            num_cols = len(p0.data[0]) if p0.data else 0
+            if isinstance(p0.data, np.ndarray):
+                if p0.data.ndim == 2:
+                    num_rows, num_cols = p0.data.shape
+                elif p0.data.ndim == 1:
+                    num_rows, num_cols = (p0.data.shape[0], 1)
+                else:
+                    num_rows, num_cols = (p0.data.shape[0], 0)
+            else:
+                num_rows = len(p0.data)
+                num_cols = len(p0.data[0]) if p0.data else 0
             print(f"First Packet: timestamp={p0.timestamp}, shape={num_rows}x{num_cols}")
     else:
         print("Data Packets Parsed: skipped (use --read-packets)")
@@ -673,19 +605,6 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="For NSx/NFx files, keep packet data in digital units when --read-packets is used.",
     )
-    parser.add_argument(
-        "--numpy",
-        dest="numpy",
-        action="store_true",
-        default=None,
-        help="Prefer NumPy arrays for packet data when available (default: auto).",
-    )
-    parser.add_argument(
-        "--no-numpy",
-        dest="numpy",
-        action="store_false",
-        help="Force pure-Python packet arrays even if NumPy is installed.",
-    )
     args = parser.parse_args(argv)
 
     file_type = _detect_file_type(args.path)
@@ -695,7 +614,6 @@ def main(argv: list[str] | None = None) -> int:
             args.path,
             applygain=not args.no_gain,
             read_packets=args.read_packets,
-            as_numpy=args.numpy,
         )
         _print_nx_metadata(nx, args.path, file_type, args.read_packets)
         return 0
@@ -705,7 +623,6 @@ def main(argv: list[str] | None = None) -> int:
             args.path,
             applygain=not args.no_gain,
             read_packets=args.read_packets,
-            as_numpy=args.numpy,
         )
         _print_nx_metadata(nx, args.path, file_type, args.read_packets)
         return 0

@@ -2,18 +2,12 @@
 
 Python tools for reading Ripple Neuro NSx, NFx, and NEV files.
 
-This package is a direct Python port of the original Julia implementation, with additional ergonomics for data access (`flatten`) and optional NumPy acceleration.
+This package is a direct Python port of the original Julia implementation, with additional ergonomics for data access (`flatten`). NumPy is a required dependency and is used for packet/array data.
 
 ## Installation
 
 ```bash
 pip install ripple-neuro
-```
-
-Optional NumPy acceleration:
-
-```bash
-pip install "ripple-neuro[numpy]"
 ```
 
 ## Quick Start
@@ -23,7 +17,6 @@ from ripple import read_nsx, flatten
 
 # Default behavior:
 # - read_packets=True
-# - as_numpy auto-detects (NumPy if available, otherwise Python lists)
 nx = read_nsx("recording.ns5")
 
 print(nx.header.sampling_frequency)
@@ -39,7 +32,7 @@ from ripple import read_nfx
 flat = read_nfx("recording.nf3", flatten=True)
 
 print(flat.labels)       # channel labels aligned to columns
-print(flat.data.shape)   # NumPy array when NumPy is available
+print(flat.data.shape)   # NumPy array
 ```
 
 Equivalent explicit call:
@@ -53,16 +46,10 @@ flat = flatten(nx)
 
 ## API Overview
 
-- `read_nfx(path, applygain=True, read_packets=True, as_numpy=None, flatten=False)`
-- `read_nsx(path, applygain=True, read_packets=True, as_numpy=None, flatten=False)`
+- `read_nfx(path, applygain=True, read_packets=True, flatten=False)`
+- `read_nsx(path, applygain=True, read_packets=True, flatten=False)`
 - `read_nev(path, read_packets=True)`
-- `flatten(nx_file, as_numpy=None)`
-
-`as_numpy` behavior:
-
-- `None` (default): use NumPy when installed, else fallback to Python lists
-- `True`: prefer NumPy, still fallback to Python lists if unavailable
-- `False`: force Python list-backed packet data
+- `flatten(nx_file)`
 
 ## CLI
 
@@ -71,7 +58,6 @@ The package installs a `ripple` command:
 ```bash
 ripple /path/to/file.nf3
 ripple /path/to/file.ns5 --read-packets
-ripple /path/to/file.ns5 --no-numpy
 ```
 
 Or run as a module:
